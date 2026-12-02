@@ -6,7 +6,7 @@ test_%:
 	mkdir -p build
 	make compile
 	iverilog -o build/sim.vvp -s gpu -g2012 build/gpu.v
-	MODULE=test.test_$* vvp -M $$(cocotb-config --prefix)/cocotb/libs -m libcocotbvpi_icarus build/sim.vvp
+	COCOTB_TEST_MODULES=test.test_$* vvp -M $$(cocotb-config --lib-dir) -m libcocotbvpi_icarus build/sim.vvp
 
 test_graphics:
 	mkdir -p build
@@ -16,6 +16,15 @@ test_graphics:
 	mv build/temp.v build/rasterizer.v
 	iverilog -o build/sim_rasterizer.vvp -s rasterizer -g2012 build/rasterizer.v
 	MODULE=test.test_graphics vvp -M $$(cocotb-config --prefix)/cocotb/libs -m libcocotbvpi_icarus build/sim_rasterizer.vvp
+
+test_graphics_accel_axi:
+	mkdir -p build
+	sv2v -w build/graphics_accel_axi.v src/rasterizer.sv src/framebuffer_if.sv src/graphics_accel_axi.sv
+	echo '`timescale 1ns/1ns' > build/temp.v
+	cat build/graphics_accel_axi.v >> build/temp.v
+	mv build/temp.v build/graphics_accel_axi.v
+	iverilog -o build/sim_graphics_accel_axi.vvp -s graphics_accel_axi -g2012 -Pgraphics_accel_axi.SCREEN_W=64 -Pgraphics_accel_axi.SCREEN_H=64 build/graphics_accel_axi.v
+	MODULE=test.test_graphics_accel_axi vvp -M $$(cocotb-config --prefix)/cocotb/libs -m libcocotbvpi_icarus build/sim_graphics_accel_axi.vvp
 
 compile:
 	mkdir -p build
