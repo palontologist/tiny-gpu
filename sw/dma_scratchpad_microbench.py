@@ -118,11 +118,12 @@ def run_linear_stream(
 
 def main():
     tests = [
-        dict(name="linear 4KB stream, lat=20, out=32", total_beats=256, mem_latency_cycles=20, max_outstanding=32, buf_beats=64),
-        dict(name="linear 16KB stream, lat=20, out=32", total_beats=1024, mem_latency_cycles=20, max_outstanding=32, buf_beats=128),
+        dict(name="linear 4KB stream, lat=20, out=32 (small tile)", total_beats=256, mem_latency_cycles=20, max_outstanding=32, buf_beats=64),
+        dict(name="linear 4KB stream, lat=20, out=32, larger tile", total_beats=256, mem_latency_cycles=20, max_outstanding=32, buf_beats=256),
+        dict(name="linear 16KB stream, lat=20, out=32", total_beats=1024, mem_latency_cycles=20, max_outstanding=32, buf_beats=256),
         dict(name="linear 64KB stream, lat=20, out=32", total_beats=4096, mem_latency_cycles=20, max_outstanding=32, buf_beats=256),
         dict(name="linear 64KB stream, lat=40, out=32 (underprovisioned)", total_beats=4096, mem_latency_cycles=40, max_outstanding=32, buf_beats=256),
-        dict(name="linear 64KB stream, lat=40, out=64", total_beats=4096, mem_latency_cycles=40, max_outstanding=64, buf_beats=256),
+        dict(name="linear 64KB stream, lat=40, out=64 (fix: more outstanding)", total_beats=4096, mem_latency_cycles=40, max_outstanding=64, buf_beats=256),
         dict(name="linear 64KB stream, lat=20, out=4 (underprovisioned)", total_beats=4096, mem_latency_cycles=20, max_outstanding=4, buf_beats=256),
     ]
     print("Step 2: DMA + double-buffered scratchpad weight-stream microbench")

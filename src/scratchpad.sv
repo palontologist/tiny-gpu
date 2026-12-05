@@ -27,13 +27,15 @@ module scratchpad #(
 );
     reg [DATA_BITS-1:0] mem [0:(1<<ADDR_BITS)-1];
 
+    // Combinational read, synchronous write (simple reference model).
     always @(posedge clk) begin
         if (a_we) mem[a_addr] <= a_wdata;
-        a_rdata <= mem[a_addr];
     end
-
     always @(posedge clk) begin
         if (b_we) mem[b_addr] <= b_wdata;
-        b_rdata <= mem[b_addr];
+    end
+    always @(*) begin
+        a_rdata = mem[a_addr];
+        b_rdata = mem[b_addr];
     end
 endmodule
