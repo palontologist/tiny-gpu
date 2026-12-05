@@ -30,6 +30,7 @@ Built with ~20 files of fully documented Verilog, the project evolves through 7 
   - [Implemented](#implemented-optimizations)
   - [Future](#future-optimizations)
 - [Unified CPU/GPU Architecture (Approach B: RVV) & Modular Extensibility](#unified-cpugpu-architecture-approach-b-rvv--modular-extensibility)
+- [Edge LLM Decode Path (Market-Focused)](#edge-llm-decode-path-market-focused)
 - [Next Steps](#next-steps)
 
 # Overview
@@ -290,6 +291,19 @@ As `tiny-gpu` evolves, the architectural roadmap moves toward a **Unified RISC-V
 - **Coherent Interconnects:** Interfacing over CXL.mem/CXL.cache or TileLink/PCIe eliminates explicit PCIe data copies (`cudaMemcpy`) in favor of unified virtual memory.
 
 📖 **Detailed Architectural Specification:** For the complete design document, pipeline diagrams, and roadmap, see [`docs/unified-cpu-gpu-rvv.md`](docs/unified-cpu-gpu-rvv.md).
+
+# Edge LLM Decode Path (Market-Focused)
+
+This branch adds a **decode-first edge LLM** direction: batch=1 inference optimized for **memory/data movement** (tok/s/W, $/tok/s, predictable latency), not peak TOPS.
+
+- **Spec:** [`docs/edge-llm-decode-spec.md`](docs/edge-llm-decode-spec.md) — target (1.5B–7B INT4, 2k/8k ctx, KV INT8 option), SKU A/B/C (68/102/136 GB/s LPDDR5/5X), roofline goals.
+- **Build plan:** [`docs/decode-build-plan.md`](docs/decode-build-plan.md) (Steps 2–6).
+- **Roofline model:** `python3 sw/llm_decode_roofline.py`
+- **Microbenches/sim:** `python3 sw/dma_scratchpad_microbench.py`, `python3 sw/gemm_tile_microbench.py`, `python3 sw/decode_step_sim.py`
+- **RTL path (wired):** `src/dma_engine.sv`, `src/scratchpad.sv`, `src/gemm_tile_int4.sv`, `src/decode_top.sv`, `src/kv_pager.sv`, `src/attention_decode.sv`
+- **RTL sim (iverilog):** `nix shell nixpkgs#iverilog -c bash -lc 'iverilog -g2012 -o /tmp/decode_tb src/dma_engine.sv src/scratchpad.sv src/gemm_tile_int4.sv src/decode_top.sv test/tb_decode_top.sv && vvp /tmp/decode_tb'`
+
+Measured (reference run): Step 2 DMA+double-buffer BW util 87.95% (64KB, lat=20, out=32, >85% pass); Step 3 INT4 GEMV keeps up with SKU B (204 MACs/cycle needed @1GHz, 256-lane tile); Step 4 paged-KV INT8 max_err 0.0009; Step 5 end-to-end 7B INT4 @2k SKU B 23.80 tok/s, 42.02 ms/tok, 1.98 tok/s/W, roofline gap 9.3%; RTL decode_top sim PASS (DMA bytes moved + GEMM accumulate).
 
 ## Next Steps
 Contributors are welcome to help with the TODO list or submit PRs for new optimizations!
