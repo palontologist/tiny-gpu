@@ -1,0 +1,20 @@
+{
+  "DESIGN_NAME": "decode_kv_top",
+  "VERILOG_FILES": [
+    "dir::../../src/dma_engine.sv",
+    "dir::../../src/scratchpad.sv",
+    "dir::../../src/gemm_tile_int4.sv",
+    "dir::../../src/kv_pager.sv",
+    "dir::../../src/attention_decode.sv",
+    "dir::../../src/decode_kv_top.sv"
+  ],
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 20.0,
+  "FP_SIZING": "relative",
+  "FP_CORE_UTIL": 30,
+  "PL_TARGET_DENSITY_PCT": 35,
+  "SYNTH_PARAMETERS": "SPAD_ADDR_BITS=6 HEAD_DIM=8",
+  "pdk::sky130*": {
+    "SYNTH_MAX_FANOUT": 6
+  }
+}

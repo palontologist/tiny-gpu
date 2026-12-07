@@ -1,0 +1,5 @@
+read_verilog -sv src/dma_engine.sv src/scratchpad.sv src/gemm_tile_int4.sv src/kv_pager.sv src/attention_decode.sv src/decode_kv_top.sv
+hierarchy -top decode_kv_top -chparam SPAD_ADDR_BITS 6 -chparam HEAD_DIM 8
+proc; opt; fsm; opt; memory; opt
+techmap; opt
+stat

@@ -1,0 +1,6 @@
+# Yosys synthesis for decode_kv_top (generic/Sky130-ready RTL check)
+read_verilog -sv src/dma_engine.sv src/scratchpad.sv src/gemm_tile_int4.sv src/kv_pager.sv src/attention_decode.sv src/decode_kv_top.sv
+hierarchy -top decode_kv_top
+proc; opt; fsm; opt; memory; opt
+techmap; opt
+stat
