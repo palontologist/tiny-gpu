@@ -9,7 +9,7 @@
     "dir::../../src/decode_kv_top.sv"
   ],
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 20.0,
+  "CLOCK_PERIOD": 25.0,
   "FP_SIZING": "relative",
   "FP_CORE_UTIL": 25,
   "PL_TARGET_DENSITY": 0.30,
