@@ -27,8 +27,8 @@ module dma_engine #(
     input  wire                     desc_buf_sel,
 
     // Memory read port
-    output reg                      mem_req_valid,
-    output reg  [ADDR_BITS-1:0]     mem_req_addr,
+    output wire                     mem_req_valid,
+    output wire [ADDR_BITS-1:0]     mem_req_addr,
     input  wire                     mem_req_ready,
     input  wire                     mem_rsp_valid,
     input  wire [DATA_BITS-1:0]     mem_rsp_rdata,
@@ -60,14 +60,17 @@ module dma_engine #(
 
     wire [15:0] step = (stride == 16'd0) ? 16'd1 : stride;
     wire can_issue = (state == RUN) && (beats_issued < beats_total) && (outstanding < MAX_OUTSTANDING);
-    wire issue_fire = can_issue && mem_req_ready; // we assert valid when can_issue
+    // Combinational valid/addr: the request the memory sees is exactly the beat
+    // counted here, and its address is the current issue address.
+    // (Registered versions can lag one cycle and over-issue / read the wrong beat.)
+    assign mem_req_valid = can_issue;
+    assign mem_req_addr  = issue_addr;
+    wire issue_fire = mem_req_valid && mem_req_ready;
 
     always @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
             desc_ready <= 1'b1;
-            mem_req_valid <= 0;
-            mem_req_addr <= 0;
             spad_we <= 0;
             spad_addr <= 0;
             spad_wdata <= 0;
@@ -93,7 +96,6 @@ module dma_engine #(
                 IDLE: begin
                     desc_ready <= 1'b1;
                     busy <= 0;
-                    mem_req_valid <= 0;
                     if (desc_valid && desc_ready) begin
                         issue_addr   <= desc_src_addr;
                         write_spad   <= desc_dst_spad;
@@ -121,10 +123,8 @@ module dma_engine #(
                     desc_ready <= 1'b0;
                     total_cycles <= total_cycles + 1;
 
-                    // Issue side
-                    mem_req_valid <= can_issue;
-                    mem_req_addr  <= issue_addr;
-                    if (can_issue && mem_req_ready) begin
+                    // Issue side (valid/addr are combinational, issue_fire is the real handshake)
+                    if (issue_fire) begin
                         issue_addr   <= issue_addr + ({{(ADDR_BITS-16){1'b0}}, step} * (DATA_BITS/8));
                         beats_issued <= beats_issued + 1'b1;
                     end
@@ -139,8 +139,8 @@ module dma_engine #(
                         beats_done  <= beats_done + 1'b1;
                     end
 
-                    // Outstanding tracking
-                    case ({(can_issue && mem_req_ready), mem_rsp_valid})
+                    // Outstanding tracking (actual req fire)
+                    case ({issue_fire, mem_rsp_valid})
                         2'b10: outstanding <= outstanding + 1'b1;
                         2'b01: outstanding <= outstanding - 1'b1;
                         default: outstanding <= outstanding;
@@ -158,7 +158,6 @@ module dma_engine #(
                         state <= IDLE;
                         desc_ready <= 1'b1;
                         busy <= 0;
-                        mem_req_valid <= 0;
                     end
                 end
                 default: state <= IDLE;

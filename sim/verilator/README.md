@@ -20,11 +20,11 @@ If `/tmp` is mounted noexec, copy the binary to a writable exec path and run it.
 
 ## Example output
 ```
-DMA:   bytes=128 total_cycles=17 stall_cycles=9 util=47.06%
+DMA:   bytes=128 total_cycles=16 stall_cycles=8 util=50.00%
 GEMM:  acc=32 (expect 32)
 KV:    addr=0x00001010 bytes=8 (expect 0x00001010, 8)
 ATTN:  score=8 seen_done=1 (expect 8, 1)
-TOTAL: harness_cycles=48
+TOTAL: harness_cycles=47
 RESULT: PASS
 ```
 

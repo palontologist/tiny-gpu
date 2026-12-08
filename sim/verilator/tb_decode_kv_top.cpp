@@ -25,6 +25,9 @@ int main(int argc, char** argv) {
         mem[i][2] = 0;
         mem[i][3] = 0;
     }
+    // Canary: DMA source starts at 0x40, so a stale address-0 read returns this
+    // different value and fails the GEMM check instead of silently passing.
+    mem[0][0] = 0x22222222u;
 
     // 8-stage response pipeline (matches TB)
     uint32_t pipe_addr[8] = {0};
@@ -94,7 +97,7 @@ int main(int argc, char** argv) {
 
     // DMA
     top->dma_desc_valid = 1;
-    top->dma_desc_src_addr = 0;
+    top->dma_desc_src_addr = 0x40;
     top->dma_desc_dst_spad = 0;
     top->dma_desc_len_beats = 8;
     top->dma_desc_stride_beats = 1;
