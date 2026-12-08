@@ -9,7 +9,9 @@
 #define TINYGPU_MMIO_BASE 0x10020000UL /* example virt MMIO slot for model */
 #endif
 
+#ifndef UART0
 #define UART0 0x10000000UL
+#endif
 #define REG32(off) (*(volatile uint32_t *)(TINYGPU_MMIO_BASE + (off)))
 
 /* ABI v0.1 offsets */

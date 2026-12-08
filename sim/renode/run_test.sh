@@ -13,4 +13,4 @@ nix shell nixpkgs#pkgsCross.riscv32-embedded.buildPackages.gcc --command bash -l
 '
 
 # Run in Renode with tiny-gpu MMIO model
-renode --disable-xwt --plain --console -e "include @sim/renode/run_tinygpu_test.resc" 2>&1 | tail -40
+renode --disable-xwt --plain --console -e "include @sim/renode/run_tinygpu_test.resc" 2>&1 | tail -80

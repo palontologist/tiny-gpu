@@ -3,4 +3,4 @@ using "platforms/cpus/riscv_virt.repl"
 tinygpu: Python.PythonPeripheral @ sysbus 0x10020000
     size: 0x100
     initable: true
-    filename: "sim/renode/tinygpu_accel.py"
+    filename: "/home/palontologist/Downloads/dev/tiny-gpu/sim/renode/tinygpu_accel.py"

@@ -1,0 +1,15 @@
+# Run tiny-gpu MMIO ABI test on Renode StarFive JH7100 (VisionFive 1 class) platform.
+# Functional MMIO model only (no RTL). TinyGPU mapped at 0x10030000 to avoid JH7100 ethernet at 0x10020000.
+# Uses RV64 bare-metal test (JH7100 U74 cores are rv64gc).
+
+$name?="tinygpu_jh7100"
+mach create $name
+machine LoadPlatformDescription @sim/renode/tinygpu_jh7100.repl
+sysbus LoadELF @/tmp/tinygpu_mmio_test64_jh7100.elf
+# run on U74_1 only
+U74_2 IsHalted true
+start
+sleep 2
+pause
+sysbus.uart3 DumpHistoryBuffer
+q
