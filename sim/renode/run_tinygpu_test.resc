@@ -1,0 +1,15 @@
+# Run tiny-gpu MMIO ABI test against Renode PythonPeripheral model.
+# Usage:
+#   renode --disable-xwt --plain --console -e "include @sim/renode/run_tinygpu_test.resc"
+# Expects /tmp/tinygpu_mmio_test32.elf to be built (see README).
+
+$name?="tinygpu"
+mach create $name
+machine LoadPlatformDescription @sim/renode/tinygpu_riscv32.repl
+sysbus LoadELF @/tmp/tinygpu_mmio_test32.elf
+showAnalyzer sysbus.uart0
+start
+sleep 2
+pause
+sysbus.uart0 DumpHistoryBuffer
+q

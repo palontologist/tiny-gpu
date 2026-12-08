@@ -51,7 +51,7 @@ static int poll_done(uint32_t spins) {
 }
 
 int main(void) {
-    puts1("\n=== tiny-gpu MMIO ABI QEMU test ===\n");
+    puts1("\n=== tiny-gpu MMIO ABI test (RV virt) ===\n");
     uint32_t id = REG32(REG_ID);
     uint32_t ver = REG32(REG_VERSION);
     puts1("ID="); hex32(id); puts1(" VERSION="); hex32(ver); puts1("\n");
@@ -60,8 +60,8 @@ int main(void) {
      * reads may return 0; we report clearly. */
     if (id == 0 && ver == 0) {
         puts1("NOTE: no MMIO device model at base (reads returned 0).\n");
-        puts1("      This confirms the test harness runs on QEMU virt.\n");
-        puts1("      Next: add a QEMU/Renode MMIO model for TINYGPU_MMIO_BASE.\n");
+        puts1("      This confirms the bare-metal harness runs.\n");
+        puts1("      Next: run with Renode peripheral model (sim/renode) for PASS.\n");
         puts1("RESULT: SKIP\n");
         *(volatile uint32_t *)0x100000UL = 0x5555U;
         while (1) {}
