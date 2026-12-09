@@ -2,6 +2,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge
 
+from .helpers.axil_mem import AxilMem
+
 # MMIO offsets (byte addresses)
 REG_ID = 0x00
 REG_VERSION = 0x04
@@ -91,8 +93,15 @@ async def axil_read(dut, addr: int) -> int:
 
 @cocotb.test()
 async def test_graphics_accel_axi_triangle(dut):
-    """MMIO/AXI-Lite hello-world: submit one triangle, verify DONE/IRQ/PIXEL_COUNT."""
+    """MMIO/AXI-Lite hello-world: submit one triangle, verify DONE/IRQ/PIXEL_COUNT.
+
+    An AXI4-Lite slave memory must be attached: since v2 the wrapper streams
+    pixels out its own master port to FB_BASE, so DONE now waits on that path.
+    """
     cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+
+    mem = AxilMem(dut, "m_axil")
+    cocotb.start_soon(mem.serve())
 
     # Reset
     dut.reset.value = 1
@@ -115,7 +124,7 @@ async def test_graphics_accel_axi_triangle(dut):
     dev_id = await axil_read(dut, REG_ID)
     ver = await axil_read(dut, REG_VERSION)
     assert dev_id == 0x54475055, f"Unexpected ID: 0x{dev_id:08x}"
-    assert ver == 0x00000001, f"Unexpected VERSION: 0x{ver:08x}"
+    assert ver == 0x00000002, f"Unexpected VERSION: 0x{ver:08x}"
 
     # Configure draw
     await axil_write(dut, REG_FB_BASE, 0x0)
@@ -163,4 +172,11 @@ async def test_graphics_accel_axi_triangle(dut):
     irq_st2 = await axil_read(dut, REG_IRQ_ST)
     assert (irq_st2 & IRQ_DONE) == 0, f"IRQ_STATUS not cleared: 0x{irq_st2:08x}"
 
-    dut._log.info(f"Graphics accel AXI test passed: pixels={pix}, status=0x{status:08x}")
+    # v2 also commits pixels to shared memory; the attached slave must have seen them
+    assert mem.writes > 0, "no AXI writes reached the attached memory"
+    assert int(await axil_read(dut, 0x50)) == mem.writes, (
+        f"FB_WRITES register {int(await axil_read(dut, 0x50))} != memory writes {mem.writes}")
+    assert int(await axil_read(dut, 0x58)) & 1 == 0, "slave returned an error response"
+
+    dut._log.info(f"Graphics accel AXI test passed: pixels={pix}, status=0x{status:08x}, "
+                  f"mem_writes={mem.writes}")

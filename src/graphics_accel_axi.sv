@@ -2,7 +2,10 @@
 `timescale 1ns/1ns
 
 // GRAPHICS_ACCEL_AXI — Minimal AXI4-Lite MMIO wrapper for rasterizer+framebuffer.
-// v0.1: single flat-color triangle draw, internal framebuffer memory model.
+// v0.2: single flat-color triangle draw; framebuffer lives in SHARED MEMORY.
+// Pixels are streamed out an AXI4-Lite master at FB_BASE + y*FB_STRIDE + x*4, so
+// a CPU can read back the render with no copy. An internal framebuffer model is
+// still instantiated for scan-out visibility.
 //
 // Register map (byte offsets):
 // 0x00 ID        RO
@@ -13,7 +16,7 @@
 // 0x14 STATUS    RO  [0]=BUSY, [1]=DONE, [2]=ERR, [3]=IRQ_PENDING
 // 0x18 IRQ_ENABLE RW
 // 0x1C IRQ_STATUS RW1C
-// 0x20 FB_BASE   RW  (informational in v0.1 internal-FB model)
+// 0x20 FB_BASE   RW  framebuffer base in shared memory (byte address)
 // 0x24 FB_STRIDE  RW
 // 0x28 FB_CFG    RW  [15:0]=width, [31:16]=height
 // 0x2C PIXEL_COUNT RO
@@ -66,10 +69,27 @@ module graphics_accel_axi #(
 
     // Optional debug/scanout visibility
     output wire                     frame_done,
-    output wire [18:0]              pixels_written
+    output wire [18:0]              pixels_written,
+
+    // ---- AXI4-Lite master: framebuffer writes to shared memory ----
+    // Rasterized pixels are deposited at FB_BASE + y*FB_STRIDE + x*4, so the CPU
+    // can read the same buffer without a copy. Previously FB_BASE was
+    // informational and pixels existed only in the internal model below.
+    output reg  [ADDR_WIDTH-1:0]    m_axil_awaddr,
+    output reg                      m_axil_awvalid,
+    input  wire                     m_axil_awready,
+
+    output reg  [31:0]              m_axil_wdata,
+    output reg  [3:0]               m_axil_wstrb,
+    output reg                      m_axil_wvalid,
+    input  wire                     m_axil_wready,
+
+    output reg                      m_axil_bready,
+    input  wire                     m_axil_bvalid,
+    input  wire [1:0]               m_axil_bresp   // slave status, latched into FB_FAULT
 );
     localparam [31:0] REG_ID          = 32'h5447_5055; // "TGPU"
-    localparam [31:0] REG_VERSION    = 32'h0000_0001;
+    localparam [31:0] REG_VERSION    = 32'h0000_0002;  // v2: framebuffer in shared memory
     localparam [31:0] REG_CAPS0      = 32'h0000_0101; // bit0=rasterizer, bit8=framebuffer
     localparam [31:0] REG_CAPS1      = {16'(SCREEN_H[15:0]), 16'(SCREEN_W[15:0])};
 
@@ -93,6 +113,9 @@ module graphics_accel_axi #(
     localparam [7:0] A_V2_Y       = 8'h44;
     localparam [7:0] A_COLOR      = 8'h48;
     localparam [7:0] A_CMD        = 8'h4C;
+    localparam [7:0] A_FB_WRITES  = 8'h50;  // RO: 32-bit writes committed to DRAM
+    localparam [7:0] A_FB_DROPPED = 8'h54;  // RO: fragments outside FB_CFG bounds
+    localparam [7:0] A_FB_FAULT   = 8'h58;  // RO: [0] bresp error, [1] writer busy
 
     // Registers
     reg [31:0] ctrl_reg;
@@ -181,7 +204,90 @@ module graphics_accel_axi #(
         .pixels_written(pixels_written)
     );
 
-    assign frag_ready = pixel_write_ready;
+    // ---- Shared-memory framebuffer write path ----
+    // Fragments are queued and drained as AXI4-Lite writes at
+    // FB_BASE + y*FB_STRIDE + x*4, so the CPU reads the same DRAM the GPU writes.
+    // One write is outstanding at a time; the FIFO decouples that from the
+    // rasterizer's rate. Soft reset flushes it so an aborted job cannot leak
+    // stale pixels into the next frame.
+    localparam PF_DEPTH = 16;
+
+    wire clr = reset | soft_reset_pulse;
+
+    reg  [31:0] pf_addr [0:PF_DEPTH-1];
+    reg  [31:0] pf_data [0:PF_DEPTH-1];
+    reg  [3:0]  pf_wp, pf_rp;
+    reg  [4:0]  pf_cnt;
+    reg  [31:0] fb_writes;
+    reg  [31:0] fb_dropped;
+    reg         bresp_err;
+
+    wire [15:0] fb_w   = fb_cfg_reg[15:0];
+    wire [15:0] fb_h   = fb_cfg_reg[31:16];
+    wire        pf_full  = (pf_cnt >= PF_DEPTH[4:0] - 5'd1);
+    wire        pf_empty = (pf_cnt == 5'd0);
+    wire        frag_fire = frag_valid && frag_ready;
+    wire        in_bounds = (frag_x < fb_w) && (frag_y < fb_h);
+    wire [31:0] pix_addr  = fb_base_reg + (frag_y * fb_stride_reg) + {frag_x, 2'b00};
+    wire        push = frag_fire && in_bounds;
+
+    assign frag_ready = pixel_write_ready && !pf_full;
+
+    localparam [1:0] WM_IDLE = 2'd0, WM_ISSUE = 2'd1, WM_RESP = 2'd2;
+    reg [1:0] wstate;
+    reg       aw_done, w_done;
+    wire      pop = (wstate == WM_RESP) && m_axil_bvalid && m_axil_bready;
+
+    always @(posedge clk) begin
+        if (clr) begin
+            pf_wp <= 4'd0; pf_rp <= 4'd0; pf_cnt <= 5'd0;
+            fb_writes <= 32'd0; fb_dropped <= 32'd0; bresp_err <= 1'b0;
+            wstate <= WM_IDLE; aw_done <= 1'b0; w_done <= 1'b0;
+            m_axil_awvalid <= 1'b0; m_axil_awaddr <= 32'd0;
+            m_axil_wvalid  <= 1'b0; m_axil_wdata  <= 32'd0; m_axil_wstrb <= 4'hF;
+            m_axil_bready  <= 1'b0;
+        end else begin
+            // Single combined update: push and pop can happen in the same cycle.
+            pf_cnt <= pf_cnt + (push ? 5'd1 : 5'd0) - (pop ? 5'd1 : 5'd0);
+            if (push) begin
+                pf_addr[pf_wp] <= pix_addr;
+                pf_data[pf_wp] <= color_reg;
+                pf_wp <= pf_wp + 4'd1;
+            end
+            if (frag_fire && !in_bounds) fb_dropped <= fb_dropped + 32'd1;
+            if (pop) begin
+                pf_rp     <= pf_rp + 4'd1;
+                fb_writes <= fb_writes + 32'd1;
+                if (m_axil_bresp != 2'b00) bresp_err <= 1'b1;
+            end
+
+            case (wstate)
+            WM_IDLE: if (!pf_empty) begin
+                aw_done <= 1'b0; w_done <= 1'b0;
+                m_axil_awaddr  <= pf_addr[pf_rp];
+                m_axil_wdata   <= pf_data[pf_rp];
+                m_axil_wstrb   <= 4'hF;
+                m_axil_awvalid <= 1'b1;
+                m_axil_wvalid  <= 1'b1;
+                wstate         <= WM_ISSUE;
+            end
+            WM_ISSUE: begin
+                if (m_axil_awready) begin m_axil_awvalid <= 1'b0; aw_done <= 1'b1; end
+                if (m_axil_wready)  begin m_axil_wvalid  <= 1'b0; w_done  <= 1'b1; end
+                if ((aw_done || m_axil_awready) && (w_done || m_axil_wready)) begin
+                    wstate        <= WM_RESP;
+                    m_axil_bready <= 1'b1;
+                end
+            end
+            WM_RESP: if (m_axil_bvalid) begin
+                m_axil_bready <= 1'b0;
+                wstate        <= WM_IDLE;
+            end
+            endcase
+        end
+    end
+
+    wire [31:0] fault_reg = {30'b0, (wstate != WM_IDLE), bresp_err};
 
     wire [7:0] write_addr = awaddr_latched[7:0];
     wire [7:0] read_addr  = araddr_latched[7:0];
@@ -315,6 +421,9 @@ module graphics_accel_axi #(
                     A_V2_X:      s_axil_rdata <= v2_x_reg;
                     A_V2_Y:      s_axil_rdata <= v2_y_reg;
                     A_COLOR:     s_axil_rdata <= color_reg;
+                    A_FB_WRITES: s_axil_rdata <= fb_writes;
+                    A_FB_DROPPED:s_axil_rdata <= fb_dropped;
+                    A_FB_FAULT:  s_axil_rdata <= fault_reg;
                     default:     s_axil_rdata <= 32'b0;
                 endcase
             end
@@ -344,8 +453,12 @@ module graphics_accel_axi #(
                     end
                 end
 
-                // Completion: job was active, rasterizer returned to idle.
-                if (job_active && busy_reg && tri_ready && !tri_valid) begin
+                // Completion: rasterizer idle AND every queued pixel has been
+                // committed to shared memory. Without the drain term, DONE could
+                // signal while fragments sat in the FIFO and the CPU would read a
+                // partially drawn framebuffer.
+                if (job_active && busy_reg && tri_ready && !tri_valid &&
+                    pf_empty && (wstate == WM_IDLE)) begin
                     busy_reg <= 1'b0;
                     done_reg <= 1'b1;
                     job_active <= 1'b0;
