@@ -26,10 +26,44 @@ link-chipyard:
 	$(CC) $(CFLAGS) -nostdlib -nostartfiles -specs=htif_nano.specs -T $(CHIPYARD_TESTS)/htif.ld decode_kv_mmio_test.c -o decode_kv_mmio_test.riscv
 	@echo "OK: linked decode_kv_mmio_test.riscv (chipyard toolchain)"
 
+# Perf test reads the mcycle CSR, which newer binutils place in Zicsr rather
+# than folding into I. Keep the other targets on plain $(ARCH).
+ARCH_PERF ?= $(ARCH)_zicsr
+CFLAGS_PERF := -O2 -Wall -I$(CHIPYARD_TESTS) -march=$(ARCH_PERF) -mabi=$(ABI) -mcmodel=medany -ffreestanding
+
+# Perf baseline: T0 control plane + T1 amortization sweep
+perf-link:
+	$(CC) $(CFLAGS_PERF) -nostdlib -nostartfiles -T htif_min.ld crt0.S decode_kv_perf_test.c -o decode_kv_perf_test.riscv
+	@echo "OK: linked decode_kv_perf_test.riscv ($(ARCH_PERF))"
+
+perf-run: perf-link
+	$(SIM) decode_kv_perf_test.riscv
+
+# One metric per run, reported through the htif exit code (the harness UART is
+# dead - see docs/submission-perf-baseline.md). CASE 0..5 = DMA sizes,
+# CASE 100..104 = T0 control plane. FIELD 0=cpu 1=accel 2=stall 3=polls 4=overhead.
+CASE ?= 0
+FIELD ?= 0
+perf-one:
+	$(CC) $(CFLAGS_PERF) -DCASE=$(CASE) -DFIELD=$(FIELD) -nostdlib -nostartfiles \
+	  -T htif_min.ld crt0.S decode_kv_perf_test.c -o /tmp/decode_kv_perf_$(CASE)_$(FIELD).riscv
+	$(SIM) /tmp/decode_kv_perf_$(CASE)_$(FIELD).riscv
+
+# Full baseline: builds/runs every (CASE, FIELD) pair and prints the table.
+perf-baseline:
+	./run_perf_baseline.sh
+
+# One-line summary over the now-fixed SimUART (~105 s wall: 115200 baud costs
+# roughly 2 s of wall time per character).
+perf-summary:
+	$(CC) $(CFLAGS_PERF) -DSUMMARY -nostdlib -nostartfiles \
+	  -T htif_min.ld crt0.S decode_kv_perf_test.c -o /tmp/decode_kv_perf_summary.riscv
+	$(SIM) /tmp/decode_kv_perf_summary.riscv
+
 # Run on the built Chipyard Verilator simulator
 SIM ?= ../../../chipyard/sims/verilator/simulator-chipyard.harness-chipyard.DecodeKvRocketConfig
 run: decode_kv_mmio_test.riscv
 	$(SIM) decode_kv_mmio_test.riscv
 
 clean:
-	rm -f decode_kv_mmio_test.riscv /tmp/decode_kv_mmio_test.o
+	rm -f decode_kv_mmio_test.riscv decode_kv_perf_test.riscv /tmp/decode_kv_mmio_test.o

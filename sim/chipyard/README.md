@@ -4,6 +4,27 @@ This is a **small bring-up scaffold** to run the tiny-gpu decode block inside Ch
 
 Status: scaffold files prepared (not full SoC-signoff). It reuses the real `decode_kv_top` RTL (`src/`) via a Chipyard MMIO wrapper.
 
+## Source of truth
+
+This repo's `src/` **is** the RTL the simulator builds - the Chipyard wrapper's `addPath` loads from here. The wrapper itself elaborates from the build tree copy (`chipyard/generators/chipyard/src/main/scala/example/DecodeKvPeripheral.scala`); edit that and mirror it back here.
+
+Until 2026-12-09 this repo's mirror was stale: it lacked the `attn_done_latch` registers that `decode_kv_stress_test.c` depends on for its "latched status persistence" check, so `make run` here would not have reproduced the recorded PASS even though the verification itself was valid. The mirror now carries wrapper v2 (tunable DMA client depth/latency at `0x90`/`0x94`, status at `0x98`, A/D/delivery counters at `0x9C`/`0xA0`/`0xA4`); see `unified-rvv-gpu/sim/chipyard/README.md` for the full register description and current v2 status.
+
+## Build recipe (this machine)
+
+`make CONFIG=chipyard.DecodeKvRocketConfig` alone fails: sbt 1.8.2 cannot run on Java 21, and the flow needs `dtc`, `firtool` **1.75** (firtool 1.138 rejects Chisel 6 printf-encoded verification), and a `$RISCV` prefix providing `libfesvr`.
+
+```bash
+R=$(nix build --no-link --print-out-paths nixpkgs#spike)
+nix shell github:NixOS/nixpkgs/nixos-24.05#circt nixpkgs#jdk17 nixpkgs#verilator \
+        nixpkgs#dtc nixpkgs#gnumake nixpkgs#python3 nixpkgs#gnused nixpkgs#util-linux \
+  --command env RISCV=$R make -C <chipyard>/sims/verilator CONFIG=chipyard.DecodeKvRocketConfig
+```
+
+If `$RISCV` was unset on an earlier attempt, delete `VTestDriver.mk` and
+`VTestDriver_classes.mk` in the model directory first: they bake `-I$RISCV/include`
+at generation time, and a stale copy silently keeps the empty path.
+
 ## What this adds
 
 - `DecodeKvPeripheral.scala` — TL-MMIO peripheral wrapper that blackboxes `decode_kv_top` and exposes control/status registers + a simple TL DMA client.

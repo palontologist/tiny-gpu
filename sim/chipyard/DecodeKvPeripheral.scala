@@ -110,10 +110,22 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
   val device = new SimpleDevice("decode-kv", Seq("tinygpu,decode-kv"))
   val regNode = TLRegisterNode(Seq(AddressSet(params.address, 0xFFF)), device, "reg/control", beatBytes=beatBytes)
 
-  // Simple TL client for DMA loads. Issues one 16-byte Get per DMA mem_req and
-  // assembles the returned TL beats into a single 128-bit rsp for decode_kv_top.
+  // TL client for DMA loads. Historically this issued one 16-byte Get at a time and
+  // waited for the full response, so the DMA saw ~6 cycles/beat no matter what
+  // MAX_OUTSTANDING the engine asked for. It now issues up to DMA_MAX_IDS Gets
+  // concurrently (depth chosen by software via DMA_DEPTH) and can inject a fixed
+  // response latency via DMA_LATENCY, because the generated SimDRAM model has no
+  // latency knob at all (SimDRAM.v exposes only ADDR_BITS/DATA_BITS/ID_BITS/CLOCK_HZ,
+  // with DATA_BITS=64) and answers in effectively zero time. Without that injection,
+  // bandwidth measured through this wrapper describes the harness, not LPDDR.
+  // supportsProbe must contain supportsGet per TLMasterParameters require (legacy RocketChip constraint).
+  val DMA_MAX_IDS = 32
+  val DMA_LAT_MAX = 128
   val memNode = TLClientNode(Seq(TLMasterPortParameters.v1(Seq(TLMasterParameters.v1(
-    name = "decode-kv-dma", sourceId = IdRange(0, 1)
+    name = "decode-kv-dma",
+    sourceId = IdRange(0, DMA_MAX_IDS),
+    supportsProbe = TransferSizes(1, 16),
+    supportsGet = TransferSizes(1, 16)
   )))))
 
   override lazy val module = new DecodeKvImpl
@@ -164,6 +176,8 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
     val attn_k_i        = RegInit(0.S(16.W))
     val attn_last_dim   = RegInit(false.B)
     val attn_last_tok   = RegInit(false.B)
+    val attn_done_latch = RegInit(false.B)
+    val attn_score_valid_latch = RegInit(false.B)
 
     // ---- defaults / wiring ----
     impl.io.dma_desc_valid := dma_start_req
@@ -203,6 +217,10 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
     impl.io.attn_last_dim := attn_last_dim
     impl.io.attn_last_tok := attn_last_tok
 
+    when (impl.io.attn_done) { attn_done_latch := true.B }
+    when (impl.io.attn_score_valid) { attn_score_valid_latch := true.B }
+    when (attn_start) { attn_done_latch := false.B; attn_score_valid_latch := false.B }
+
     // clear 1-cycle pulses
     when (gemm_in_valid) { gemm_in_valid := false.B; gemm_acc_clear := false.B; gemm_acc_add := false.B }
     when (kv_req_valid) { kv_req_valid := false.B }
@@ -210,48 +228,117 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
     when (attn_start) { attn_start := false.B }
     when (attn_in_valid) { attn_in_valid := false.B; attn_last_dim := false.B; attn_last_tok := false.B }
 
-    // ---- DMA TL client ----
+    // ---- DMA TL client: multi-outstanding Gets + injected response latency ----
+    //
+    // Depth: the DMA engine may have up to dmaDepth 16-byte Gets in flight. Assembly
+    // is per source id (not one shared accumulator) because AXI/TL is allowed to
+    // interleave the two beats of different ids once depth > 1; a shared accumulator
+    // would corrupt data. Delivery back to decode_kv_top is in issue order, which is
+    // what the engine expects (it writes sequential scratchpad words per response).
+    //
+    // Latency: the generated SimDRAM has no latency knob and answers in ~0 cycles, so
+    // dmaLatency inserts a fixed number of cycles on the D channel. Sweeping depth and
+    // latency together measures the bandwidth-delay product instead of assuming it.
     val beatBytesTL = edge.manager.beatBytes
     require(beatBytesTL > 0 && (16 % beatBytesTL) == 0, s"decode-kv DMA requires beatBytes dividing 16 (got $beatBytesTL)")
     val beatsPerRsp = 16 / beatBytesTL
     val beatBits = beatBytesTL * 8
+    val idW = log2Ceil(DMA_MAX_IDS)
+    val qW = log2Ceil(DMA_MAX_IDS + 1)
+    val latIdxW = log2Ceil(DMA_LAT_MAX)
+    val beatCntW = log2Ceil(beatsPerRsp)
+    require(beatsPerRsp == 2, s"assembly assumes 2 beats per 16B Get (beatBytes=$beatBytesTL)")
 
-    val dmaActive = RegInit(false.B)
-    val beatsLeft = RegInit(0.U(log2Ceil(beatsPerRsp + 1).W))
-    val acc = RegInit(0.U(128.W))
+    val dmaDepth = RegInit(1.U(8.W))
+    val dmaLatency = RegInit(0.U(8.W))
+
+    // Debug counters: distinguish "never issued", "issued but no response", and
+    // "response arrived but was not delivered in order". Without these the only
+    // observable is a DMA that silently stops, which cannot be localized.
+    val cntIssued = RegInit(0.U(32.W))
+    val cntRespIn = RegInit(0.U(32.W))
+    val cntDeliv  = RegInit(0.U(32.W))
 
     val getSize = log2Ceil(16).U
-    val (getLegal, getBits) = edge.Get(0.U, impl.io.mem_req_addr, getSize)
+    val baseSource = edge.Get(0.U, 0.U, getSize)._2.source.asUInt
 
-    tl.a.valid := impl.io.mem_req_valid && !dmaActive && getLegal
+    val nextId = RegInit(0.U(idW.W))
+    val qids = Reg(Vec(DMA_MAX_IDS, UInt(idW.W)))
+    val qhead = RegInit(0.U(idW.W))
+    val qtail = RegInit(0.U(idW.W))
+    val qlen = RegInit(0.U(qW))
+
+    val (getLegal, getBits) = edge.Get(nextId, impl.io.mem_req_addr, getSize)
+    // Clamp the software-set knobs: exceeding the allocated IDs would alias the
+    // per-ID assembly buffers, and an out-of-range latency index would read past
+    // the delay chain.
+    val depthEff = Mux(dmaDepth > DMA_MAX_IDS.U || dmaDepth === 0.U,
+                       DMA_MAX_IDS.U, dmaDepth)(qW - 1, 0)
+    val latEff = Mux(dmaLatency >= DMA_LAT_MAX.U, (DMA_LAT_MAX - 1).U, dmaLatency)
+    val canIssue = impl.io.mem_req_valid && (qlen < depthEff) && getLegal
+    tl.a.valid := canIssue
     tl.a.bits := getBits
-    impl.io.mem_req_ready := tl.a.ready && !dmaActive && getLegal
+    // Must gate on tl.a.ready: the DMA treats mem_req_ready as consumption and
+    // advances its address, so claiming ready before A fires would drop a beat.
+    impl.io.mem_req_ready := tl.a.ready && canIssue
 
     when (tl.a.fire) {
-      dmaActive := true.B
-      beatsLeft := beatsPerRsp.U
-      acc := 0.U
+      cntIssued := cntIssued + 1.U
+      qids(qtail) := nextId
+      qtail := Mux(qtail === (DMA_MAX_IDS - 1).U, 0.U, qtail + 1.U)
+      nextId := Mux(nextId === (DMA_MAX_IDS - 1).U, 0.U, nextId + 1.U)
     }
 
-    tl.d.ready := dmaActive
-    impl.io.mem_rsp_valid := false.B
-    impl.io.mem_rsp_rdata := acc
+    // Delay chain: chain(i) holds the beat that arrived i+1 cycles ago, so entry
+    // (latency-1) adds exactly `latency` cycles. It shifts unconditionally and never
+    // stalls, which is safe because the DMA consumes every response it is given and
+    // in-flight requests are credit-limited above.
+    val chain = RegInit(VecInit(Seq.fill(DMA_LAT_MAX)(0.U((1 + idW + beatBits).W))))
+    chain(0) := Cat(tl.d.bits.data.asUInt, (tl.d.bits.source.asUInt - baseSource)(idW - 1, 0), tl.d.fire)
+    for (i <- 1 until DMA_LAT_MAX) { chain(i) := chain(i - 1) }
+    tl.d.ready := true.B
 
-    when (tl.d.fire && dmaActive) {
-      val beatIdx = (beatsPerRsp.U - beatsLeft)
-      val shifted = (tl.d.bits.data.asUInt.pad(128) << (beatIdx * beatBits.U))(127, 0)
-      val nextAcc = acc | shifted
-      when (beatsLeft === 1.U) {
-        impl.io.mem_rsp_valid := true.B
-        impl.io.mem_rsp_rdata := nextAcc
-        dmaActive := false.B
-        beatsLeft := 0.U
-        acc := 0.U
+    val selIdx = Mux(latEff === 0.U, 0.U, (latEff - 1.U)(latIdxW - 1, 0))
+    val sel = chain(selIdx)
+    val rV = Mux(latEff === 0.U, tl.d.fire, sel(0))
+    val rId = Mux(latEff === 0.U, (tl.d.bits.source.asUInt - baseSource)(idW - 1, 0), sel(idW, 1))
+    val rData = Mux(latEff === 0.U, tl.d.bits.data.asUInt, sel >> (1 + idW))
+    when (tl.d.fire) { cntRespIn := cntRespIn + 1.U }
+
+    // accd/dond must reset to zero: the merge is an OR, so uninitialized
+    // contents would corrupt the first assembled beat.
+    val accd = RegInit(VecInit(Seq.fill(DMA_MAX_IDS)(0.U(128.W))))
+    val accn = RegInit(VecInit(Seq.fill(DMA_MAX_IDS)(0.U(beatCntW.W))))
+    val donv = RegInit(VecInit(Seq.fill(DMA_MAX_IDS)(false.B)))
+    val dond = RegInit(VecInit(Seq.fill(DMA_MAX_IDS)(0.U(128.W))))
+
+    when (rV) {
+      val shifted = (rData.pad(128) << (accn(rId) * beatBits.U))(127, 0)
+      val merged = accd(rId) | shifted
+      when (accn(rId) === (beatsPerRsp - 1).U) {
+        donv(rId) := true.B
+        dond(rId) := merged
+        accd(rId) := 0.U
+        accn(rId) := 0.U
       } .otherwise {
-        acc := nextAcc
-        beatsLeft := beatsLeft - 1.U
+        accd(rId) := merged
+        accn(rId) := accn(rId) + 1.U
       }
     }
+
+    // An id can only be re-issued after its response was delivered and popped below,
+    // so rV and deliver can never name the same slot in the same cycle.
+    val headId = qids(qhead)
+    val deliver = (qlen =/= 0.U) && donv(headId)
+    impl.io.mem_rsp_valid := deliver
+    impl.io.mem_rsp_rdata := dond(headId)
+    when (deliver) {
+      cntDeliv := cntDeliv + 1.U
+      donv(headId) := false.B
+      qhead := Mux(qhead === (DMA_MAX_IDS - 1).U, 0.U, qhead + 1.U)
+    }
+
+    qlen := qlen + tl.a.fire.asUInt - deliver.asUInt
 
     io.busy := dma_busy || impl.io.attn_score_valid
 
@@ -260,7 +347,7 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
 
     regNode.regmap(
       0x00 -> Seq(RegField.r(32, 0x444B5654.U)), // "DKVT"
-      0x04 -> Seq(RegField.r(32, 0x00000001.U)),
+      0x04 -> Seq(RegField.r(32, 0x00000002.U)), // v2: added 0x90 depth, 0x94 latency, 0x98 client status
       0x08 -> Seq(RegField.r(32, status)),
       0x10 -> Seq(RegField.w(32, dma_src)),
       0x14 -> Seq(RegField.w(12, dma_dst)),
@@ -299,7 +386,16 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
       0x84 -> Seq(RegField.w(3, { (valid: Bool, data: UInt) =>
         when (valid) { attn_last_dim := data(0); attn_last_tok := data(1); attn_in_valid := data(2) }; true.B })),
       0x88 -> Seq(RegField.r(32, impl.io.attn_score_out.asUInt)),
-      0x8C -> Seq(RegField.r(2, Cat(impl.io.attn_done, impl.io.attn_score_valid)))
+      0x8C -> Seq(RegField.r(2, Cat(attn_done_latch | impl.io.attn_done, attn_score_valid_latch | impl.io.attn_score_valid))),
+      // DMA client tuning: outstanding depth and injected response latency, both
+      // readable, plus issue/response/delivery counters to localize a stall.
+      // Status layout: [7:0] in flight, [15:8] depth, [23:16] latency.
+      0x90 -> Seq(RegField.w(8, { (valid: Bool, data: UInt) => when (valid) { dmaDepth := data }; true.B })),
+      0x94 -> Seq(RegField.w(8, { (valid: Bool, data: UInt) => when (valid) { dmaLatency := data }; true.B })),
+      0x98 -> Seq(RegField.r(32, (dmaLatency << 16) | (dmaDepth << 8) | qlen)),
+      0x9C -> Seq(RegField.r(32, cntIssued)),
+      0xA0 -> Seq(RegField.r(32, cntRespIn)),
+      0xA4 -> Seq(RegField.r(32, cntDeliv))
     )
     }
   }
