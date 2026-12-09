@@ -60,6 +60,22 @@ perf-summary:
 	  -T htif_min.ld crt0.S decode_kv_perf_test.c -o /tmp/decode_kv_perf_summary.riscv
 	$(SIM) /tmp/decode_kv_perf_summary.riscv
 
+# Graphics-in-SoC coherency experiment (needs CONFIG=chipyard.GraphicsRocketConfig)
+GFX_SIM ?= ../../../chipyard/sims/verilator/simulator-chipyard.harness-chipyard.GraphicsRocketConfig
+gfx-link:
+	$(CC) $(CFLAGS) -nostdlib -nostartfiles -T htif_min.ld crt0.S graphics_shared_fb_test.c -o graphics_shared_fb_test.riscv
+	@echo "OK: linked graphics_shared_fb_test.riscv"
+
+gfx-run: gfx-link
+	$(GFX_SIM) graphics_shared_fb_test.riscv
+
+gfx-irq-link:
+	$(CC) $(CFLAGS) -march=rv64imac_zicsr -nostdlib -nostartfiles -T htif_min.ld crt0.S graphics_irq_test.c -o graphics_irq_test.riscv
+	@echo "OK: linked graphics_irq_test.riscv"
+
+gfx-irq-run: gfx-irq-link
+	$(GFX_SIM) graphics_irq_test.riscv
+
 # Run on the built Chipyard Verilator simulator
 SIM ?= ../../../chipyard/sims/verilator/simulator-chipyard.harness-chipyard.DecodeKvRocketConfig
 run: decode_kv_mmio_test.riscv

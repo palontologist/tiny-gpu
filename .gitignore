@@ -6,3 +6,6 @@ gds/**/*.gltf
 
 .DS_Store
 results.xmldecode_kv_tb_run
+
+# bare-metal RISC-V test images
+*.riscv
