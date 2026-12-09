@@ -10,6 +10,7 @@ Status: scaffold files prepared (not full SoC-signoff). It reuses the real `deco
 - `chipyard.config.DecodeKvRocketConfig.scala` — Chipyard config fragment (Rocket + decode-kv peripheral).
 - `chipyard.harness.DecodeKvHarnessConfig.scala` — harness config (convenience).
 - `decode_kv_mmio_test.c` — bare-metal MMIO smoke test (mirrors the Verilator harness sequence).
+- `decode_kv_stress_test.c` — SoC stress test: 100× soak of the full DMA→GEMM→KV→ATTN sequence, DMA edge cases (stride, len=0, max length, page-crossing source, back-to-back descriptors) and KV/attention sweeps.
 
 ## MMIO map (base `0x7000`, scaffold)
 

@@ -24,7 +24,9 @@ DMA:   bytes=128 total_cycles=16 stall_cycles=8 util=50.00%
 GEMM:  acc=32 (expect 32)
 KV:    addr=0x00001010 bytes=8 (expect 0x00001010, 8)
 ATTN:  score=8 seen_done=1 (expect 8, 1)
-TOTAL: harness_cycles=47
+STRESS: reqs=100 rsps=100 max_inflight=32 bytes=1728 probe=8 (expect 100, 100, 32, 1728, 8)
+B2B:   done=1 bytes=1744 (expect 1, 1744; buf_sel toggled)
+TOTAL: harness_cycles=260
 RESULT: PASS
 ```
 

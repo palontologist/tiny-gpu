@@ -29,9 +29,13 @@ int main(int argc, char** argv) {
     // different value and fails the GEMM check instead of silently passing.
     mem[0][0] = 0x22222222u;
 
-    // 8-stage response pipeline (matches TB)
-    uint32_t pipe_addr[8] = {0};
-    bool pipe_valid[8] = {false};
+    // deep response pipeline for the outstanding-stress phase (8 stages by default)
+    uint32_t pipe_addr[40] = {0};
+    bool pipe_valid[40] = {false};
+    int pipe_depth = 8;
+
+    // request/response accounting for the outstanding stress
+    uint64_t req_count = 0, rsp_count = 0, max_outstanding = 0;
 
     auto tick = [&](int cycles = 1) {
         for (int c = 0; c < cycles; ++c) {
@@ -46,16 +50,19 @@ int main(int argc, char** argv) {
             // We'll model it explicitly: capture current req, then advance pipeline.
             bool req_fire = top->mem_req_valid && top->mem_req_ready;
             uint32_t req_addr = top->mem_req_addr;
+            if (req_fire) req_count++;
+            if (pipe_valid[pipe_depth-1]) rsp_count++;
+            if (req_count - rsp_count > max_outstanding) max_outstanding = req_count - rsp_count;
 
             // advance response pipeline
-            top->mem_rsp_valid = pipe_valid[7] ? 1 : 0;
-            if (pipe_valid[7]) {
-                uint32_t idx = pipe_addr[7] & 0xFF;
+            top->mem_rsp_valid = pipe_valid[pipe_depth-1] ? 1 : 0;
+            if (pipe_valid[pipe_depth-1]) {
+                uint32_t idx = pipe_addr[pipe_depth-1] & 0xFF;
                 set_u128(top->mem_rsp_rdata, mem[idx][0], mem[idx][1], mem[idx][2], mem[idx][3]);
             } else {
                 set_u128(top->mem_rsp_rdata, 0, 0, 0, 0);
             }
-            for (int i = 7; i > 0; --i) { pipe_valid[i] = pipe_valid[i-1]; pipe_addr[i] = pipe_addr[i-1]; }
+            for (int i = pipe_depth-1; i > 0; --i) { pipe_valid[i] = pipe_valid[i-1]; pipe_addr[i] = pipe_addr[i-1]; }
             pipe_valid[0] = req_fire;
             pipe_addr[0] = req_addr;
             top->mem_req_ready = 1;
@@ -150,6 +157,48 @@ int main(int argc, char** argv) {
     int32_t attn_score = (int32_t)top->attn_score_out;
     bool attn_done = seen_done || top->attn_done;
 
+    // ---- outstanding stress: 100-beat DMA against a 40-cycle response pipeline ----
+    pipe_depth = 40;
+    req_count = 0; rsp_count = 0; max_outstanding = 0;
+    top->dma_desc_valid = 1;
+    top->dma_desc_src_addr = 0x40;
+    top->dma_desc_dst_spad = 0x100;
+    top->dma_desc_len_beats = 100;
+    top->dma_desc_stride_beats = 3;
+    top->dma_desc_buf_sel = 0;
+    tick_count(1);
+    top->dma_desc_valid = 0;
+    guard = 0;
+    while (!top->dma_done_pulse && guard < 200000) { tick_count(1); guard++; }
+    bool stress_done = top->dma_done_pulse;
+    uint32_t stress_bytes = top->dma_bytes_moved;
+    uint64_t stress_reqs = req_count, stress_rsps = rsp_count, stress_max = max_outstanding;
+
+    // probe the first beat through the GEMM (mem[0x40] = 0x11111111 -> dot 8)
+    top->gemm_in_valid = 1; top->gemm_weight_addr = 0x100; top->gemm_acc_clear = 1; top->gemm_acc_add = 0; tick_count(1);
+    top->gemm_in_valid = 0; top->gemm_acc_clear = 0; tick_count(2);
+    int32_t stress_probe = (int32_t)top->gemm_acc_out;
+
+    // back-to-back descriptor with buf_sel toggled, issued right after done
+    top->dma_desc_valid = 1;
+    top->dma_desc_src_addr = 0x40;
+    top->dma_desc_dst_spad = 0x200;
+    top->dma_desc_len_beats = 1;
+    top->dma_desc_stride_beats = 1;
+    top->dma_desc_buf_sel = 1;
+    tick_count(1);
+    top->dma_desc_valid = 0;
+    tick_count(2); // let the previous done pulse clear
+    guard = 0;
+    while (!top->dma_done_pulse && guard < 200000) { tick_count(1); guard++; }
+    bool bb_done = top->dma_done_pulse;
+    uint32_t bb_bytes = top->dma_bytes_moved;
+    pipe_depth = 8;
+
+    bool stress_ok = stress_done && (stress_reqs == 100) && (stress_rsps == 100) &&
+                     (stress_max == 32) && (stress_bytes == 1728) && (stress_probe == 8);
+    bool bb_ok = bb_done && (bb_bytes == 1744);
+
     double util = (dma_total > 0) ? (100.0 * (double)dma_bytes / ((double)dma_total * 16.0)) : 0.0;
 
     std::printf("=== decode_kv_top Verilator harness ===\n");
@@ -157,9 +206,15 @@ int main(int argc, char** argv) {
     std::printf("GEMM:  acc=%d (expect 32)\n", gemm_acc);
     std::printf("KV:    addr=0x%08x bytes=%u (expect 0x00001010, 8)\n", kv_addr, kv_bytes);
     std::printf("ATTN:  score=%d seen_done=%d (expect 8, 1)\n", attn_score, (int)attn_done);
+    std::printf("STRESS: reqs=%llu rsps=%llu max_inflight=%llu bytes=%u probe=%d (expect 100, 100, 32, 1728, 8)\n",
+                (unsigned long long)stress_reqs, (unsigned long long)stress_rsps,
+                (unsigned long long)stress_max, stress_bytes, stress_probe);
+    std::printf("B2B:   done=%d bytes=%u (expect 1, 1744; buf_sel toggled)\n",
+                (int)bb_done, bb_bytes);
     std::printf("TOTAL: harness_cycles=%llu\n", (unsigned long long)cycle);
 
-    bool pass = (dma_bytes == 128) && (gemm_acc == 32) && (kv_addr == 0x00001010u) && (kv_bytes == 8) && (attn_score == 8) && attn_done;
+    bool pass = (dma_bytes == 128) && (gemm_acc == 32) && (kv_addr == 0x00001010u) && (kv_bytes == 8) && (attn_score == 8) && attn_done
+                && stress_ok && bb_ok;
     std::printf("RESULT: %s\n", pass ? "PASS" : "FAIL");
 
     delete top;
