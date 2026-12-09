@@ -1,0 +1,14 @@
+# Run decode_kv MMIO ABI test against the Renode PythonPeripheral model.
+# Usage:
+#   renode --disable-xwt --plain --console -e "include @sim/renode/run_decode_kv_test.resc"
+# Expects /tmp/decode_kv_mmio_test32.elf to be built (see run_decode_kv_test.sh).
+
+$name?="decodekv"
+mach create $name
+machine LoadPlatformDescription @sim/renode/decodekv_riscv32.repl
+sysbus LoadELF @/tmp/decode_kv_mmio_test32.elf
+start
+sleep 2
+pause
+sysbus.uart0 DumpHistoryBuffer
+q

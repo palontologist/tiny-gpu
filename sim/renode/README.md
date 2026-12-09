@@ -9,6 +9,22 @@ Renode board-level simulation with a **PythonPeripheral model** of the tiny-gpu 
 
 ## Platforms / observed results (Renode 1.16.0, NixOS)
 
+### 0) `riscv_virt` (RV32) + `decode_kv` MMIO model
+```text
+=== decode_kv MMIO ABI test (Renode) ===
+ID=0x444b5654
+DMA bytes=128
+GEMM acc=32
+KV addr=0x00001000 bytes=8
+ATTN score=8
+RESULT: PASS
+```
+- Mapping: decodekv `0x10040000`, UART `0x10000000` (NS16550).
+- Run: `./sim/renode/run_decode_kv_test.sh`
+- Model: `decode_kv_accel.py` mirrors `src/decode_kv_top.sv` + `DecodeKvPeripheral.scala`:
+  DMA (reads real guest memory into a modeled scratchpad), INT4 GEMM tile with
+  Q8 scale, paged KV address generator and streaming attention decode.
+
 ### 1) `riscv_virt` (RV32, default)
 ```text
 === tiny-gpu MMIO ABI test (RV virt) ===
