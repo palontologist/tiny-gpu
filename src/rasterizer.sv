@@ -56,6 +56,8 @@ module rasterizer #(
     reg [1:0] state;
     reg [15:0] cur_x, cur_y;
     reg [15:0] bbox_x0, bbox_y0, bbox_x1, bbox_y1;
+    reg [15:0] x0, x1, y0, y1;
+    reg signed [COORD_BITS-1:0] px, py, w0, w1, w2;
 
     // ---- 2-D edge function: e(p) = (b-a)×(p-a) ----
     // Returns positive when p is on the left of edge a→b (counter-clockwise winding).
@@ -104,7 +106,6 @@ module rasterizer #(
                     // Compute axis-aligned bounding box in integer pixel space
                     // using the integer (upper 16-bit) parts of each vertex.
                     begin
-                        reg [15:0] x0, x1, y0, y1;
                         // Integer parts
                         x0 = smin16(lv0_x[31:16], smin16(lv1_x[31:16], lv2_x[31:16]));
                         y0 = smin16(lv0_y[31:16], smin16(lv1_y[31:16], lv2_y[31:16]));
@@ -115,6 +116,12 @@ module rasterizer #(
                         bbox_y0 <= (y0 < 16'd0)           ? 16'd0           : y0;
                         bbox_x1 <= (x1 >= SCREEN_W[15:0]) ? SCREEN_W - 1    : x1;
                         bbox_y1 <= (y1 >= SCREEN_H[15:0]) ? SCREEN_H - 1    : y1;
+                        // Restart the scan at the bbox corner for every new
+                        // triangle. Without this, cur_x/cur_y keep their
+                        // end-of-previous-triangle values and a redraw only
+                        // emits the first row (21px) before exhausting.
+                        cur_x <= (x0 < 16'd0) ? 16'd0 : x0;
+                        cur_y <= (y0 < 16'd0) ? 16'd0 : y0;
                     end
                     state <= S_SCAN;
                 end
@@ -122,8 +129,6 @@ module rasterizer #(
                 S_SCAN: begin
                     begin
                         // Pixel centre offset: (cur_x + 0.5, cur_y + 0.5) in 16.16
-                        automatic signed [COORD_BITS-1:0] px, py;
-                        automatic signed [COORD_BITS-1:0] w0, w1, w2;
                         px = {16'(cur_x), 16'h8000};
                         py = {16'(cur_y), 16'h8000};
                         w0 = edge_fn(lv1_x, lv1_y, lv2_x, lv2_y, px, py);
